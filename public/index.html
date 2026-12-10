@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#070708" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="Scrollr is a full-screen feed of real YouTube and Instagram videos." />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Scrollr" />
+    <title>Scrollr</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="stylesheet" href="/css/app.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="top">
+        <div class="top-row">
+          <button class="logo" id="home" type="button">
+            <span class="mark" aria-hidden="true"></span>
+            Scrollr
+          </button>
+          <div class="top-actions">
+            <button class="icon-btn" id="add" type="button" aria-label="Add a video link"></button>
+            <button class="icon-btn" id="library" type="button" aria-label="Likes and saves"></button>
+            <button class="icon-btn" id="search" type="button" aria-label="Search YouTube" hidden></button>
+          </div>
+        </div>
+        <nav class="tabs" aria-label="Feeds">
+          <button type="button" data-tab="foryou" aria-selected="true">For You</button>
+          <button type="button" data-tab="instagram" aria-selected="false">Instagram</button>
+          <button type="button" data-tab="youtube" aria-selected="false">YouTube</button>
+        </nav>
+        <div class="chips" role="toolbar" aria-label="Topics">
+          <button class="chip" type="button" data-topic="all" aria-pressed="true">All</button>
+          <button class="chip" type="button" data-topic="funny" aria-pressed="false">Funny</button>
+          <button class="chip" type="button" data-topic="sports" aria-pressed="false">Sports</button>
+          <button class="chip" type="button" data-topic="cars" aria-pressed="false">Cars</button>
+          <button class="chip" type="button" data-topic="food" aria-pressed="false">Food</button>
+          <button class="chip" type="button" data-topic="gaming" aria-pressed="false">Gaming</button>
+          <button class="chip" type="button" data-topic="dubai" aria-pressed="false">Dubai</button>
+          <button class="chip" type="button" data-topic="tech" aria-pressed="false">Tech</button>
+        </div>
+        <div class="scope" id="scope" hidden>
+          <button type="button" id="scope-back" aria-label="Back to the main feed"></button>
+          <span id="scope-label"></span>
+        </div>
+      </header>
+      <main id="feed" aria-label="Video feed"></main>
+      <div class="hint" id="hint" hidden>
+        <span>Swipe up</span>
+      </div>
+      <div class="sheet" id="sheet" hidden></div>
+      <div class="toast" id="toast" role="status" hidden></div>
+      <div class="install" id="install" hidden>
+        <p>Add Scrollr to your Home Screen. In Safari, tap Share, then Add to Home Screen.</p>
+        <button type="button" id="install-dismiss">OK</button>
+      </div>
+    </div>
+    <script type="module" src="/js/app.js"></script>
+  </body>
+</html>

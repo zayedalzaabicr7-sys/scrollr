@@ -1,0 +1,21 @@
+# Free Render web service. Nothing here provisions a paid database or disk.
+# https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: scrollr
+    runtime: node
+    plan: free
+    region: oregon
+    branch: main
+    autoDeployTrigger: commit
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      # Optional. Leave blank to hide YouTube search. Never commit a real key.
+      - key: YOUTUBE_API_KEY
+        sync: false

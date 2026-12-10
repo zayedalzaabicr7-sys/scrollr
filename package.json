@@ -1,0 +1,15 @@
+{
+  "name": "scrollr",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Scrollr is a full-screen feed of real YouTube and Instagram videos played through the platforms' official embeds.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test"
+  }
+}
