@@ -603,3 +603,11 @@ body.sheet-open #feed { overflow: hidden; }
     transform-origin: center 12%;
   }
 }
+
+/* search sheet */
+.suggest { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
+.arow .avatar { height: 74px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 28px; color: #fff; }
+.arow { align-items: center; }
+.tabs { overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button { white-space: nowrap; }

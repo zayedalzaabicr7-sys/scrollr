@@ -1,7 +1,12 @@
 import { createPlayerPool } from "./player.js";
+import { forYouPage, rankPool } from "./rank.js";
 import { parseShareUrl, videoKey, isYouTubeId, isInstagramId } from "./links.js";
 import {
   addedVideos,
+  bumpTaste,
+  getTaste,
+  markSeen,
+  seenSet,
   dismissInstall,
   hintSeen,
   installDismissed,
@@ -48,6 +53,7 @@ const state = {
   cycle: 0,
   skips: 0,
   seed: visitSeed(),
+  shown: new Set(),
 };
 
 let activeKey = null;
@@ -56,7 +62,7 @@ let ignorePop = false;
 let toastTimer = 0;
 let booted = false;
 
-const TOPICS = ["all", "funny", "sports", "cars", "food", "gaming", "dubai", "tech"];
+const TOPICS = ["all", "funny", "sports", "cars", "food", "gaming", "dubai", "tech", "science", "music", "arabic"];
 
 function visitSeed() {
   try {
@@ -190,18 +196,18 @@ function queueFor(seed) {
   if (state.tab === "instagram") {
     return dedupe([...added.filter((video) => video.platform === "instagram"), ...shuffle(instagram, seed + 1)]);
   }
-  const rand = mulberry32(seed + 7);
-  const youtubeMixed = shuffle(youtube, seed);
-  const instagramMixed = shuffle(instagram, seed + 1);
-  const blended = [];
-  let i = 0;
-  let j = 0;
-  while (i < youtubeMixed.length || j < instagramMixed.length) {
-    const gap = 2 + Math.floor(rand() * 3);
-    for (let n = 0; n < gap && i < youtubeMixed.length; n += 1) blended.push(youtubeMixed[i++]);
-    if (j < instagramMixed.length) blended.push(instagramMixed[j++]);
+  const mode = state.tab === "trending" ? "trending" : "foryou";
+  const opts = { taste: getTaste(), seen: seenSet(), exclude: state.shown, seed, mode, limit: 90 };
+  let page = mode === "trending" ? rankPool([...youtube, ...instagram], opts) : forYouPage(youtube, instagram, opts);
+  if (!page.length && state.shown.size) {
+    // Everything has been shown once: start the pile over so scrolling never ends.
+    state.shown.clear();
+    opts.exclude = state.shown;
+    page = mode === "trending" ? rankPool([...youtube, ...instagram], opts) : forYouPage(youtube, instagram, opts);
   }
-  return dedupe([...added, ...blended]);
+  for (const video of page) state.shown.add(videoKey(video));
+  const lead = state.cycle === 0 && !state.scope ? added.filter((video) => mode === "foryou") : [];
+  return dedupe([...lead, ...page]);
 }
 
 function paintChrome() {
@@ -335,6 +341,16 @@ function activate(slide) {
     pool.sync(jobsFor(slide));
     syncInstagram(slide);
     const video = slidesByKey.get(activeKey)?.video;
+    if (video) {
+      const watching = slide.dataset.key;
+      clearTimeout(state.dwell);
+      state.dwell = setTimeout(() => {
+        if (activeKey === watching) {
+          markSeen(video);
+          bumpTaste(video, 0.5);
+        }
+      }, 2500);
+    }
     if (video && !sheetOpen) {
       const next = `#/watch/${video.platform}/${encodeURIComponent(video.id)}`;
       if (location.hash !== next) history.replaceState({ watch: video.id }, "", next);
@@ -369,20 +385,20 @@ function maybeExtend(index) {
     appendSlides(6);
     return;
   }
-  if (!state.queue.length || state.cycle > 12) return;
+  if (!state.queue.length || state.cycle > 400) return;
   state.cycle += 1;
   const more = queueFor(state.seed + state.cycle * 101);
   if (!more.length) return;
   state.queue.push(...more);
   appendSlides(6);
-  if (state.cycle === 1 && !state.scope) toast("Mixing the pile again");
 }
 
 function renderFeed({ focusKey } = {}) {
   pool.destroyAll();
   slidesByKey.clear();
   activeKey = null;
-  state.queue = queueFor(state.seed);
+  state.shown = new Set();
+  state.queue = queueFor(state.seed + Math.floor(Math.random() * 1000));
   state.rendered = 0;
   state.cycle = 0;
   state.skips = 0;
@@ -489,6 +505,7 @@ function burst(x, y) {
 
 function like(video, slide) {
   const on = toggleLike(video);
+  if (on) bumpTaste(video, 3);
   slide?.querySelector(".like")?.classList.toggle("lit", on);
   slide?.querySelector(".like")?.setAttribute("aria-pressed", String(on));
   if (on && navigator.vibrate) navigator.vibrate(10);
@@ -496,6 +513,7 @@ function like(video, slide) {
 
 function save(video, slide) {
   const on = toggleSave(video);
+  if (on) bumpTaste(video, 4);
   slide?.querySelector(".save")?.classList.toggle("lit", on);
   slide?.querySelector(".save")?.setAttribute("aria-pressed", String(on));
   toast(on ? "Saved on this device" : "Removed from saved");
@@ -975,56 +993,111 @@ async function enrichYouTube(video) {
   return video;
 }
 
-function openSearch() {
-  const panel = panelShell("Search YouTube");
-  const help = document.createElement("p");
-  help.className = "help";
-  help.textContent = "Search uses the YouTube Data API on this server. Results play in the official player.";
+function localMatches(query) {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  const hits = [];
+  for (const video of knownVideos()) {
+    const hay = `${video.title || ""} ${video.caption || ""} ${video.account?.name || ""} ${(video.topics || []).join(" ")}`.toLowerCase();
+    if (terms.every((term) => hay.includes(term))) hits.push(video);
+  }
+  return hits.sort((a, b) => (b.views || 0) - (a.views || 0)).slice(0, 30);
+}
+
+function accountRow(channel) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "vrow arow";
+  const avatar = document.createElement("div");
+  avatar.className = "vthumb avatar";
+  paintAvatar(avatar, channel.name, channel.id);
+  const info = document.createElement("div");
+  const name = document.createElement("strong");
+  name.textContent = channel.name;
+  const meta = document.createElement("em");
+  meta.textContent = ["YouTube channel", channel.subs].filter(Boolean).join(" · ");
+  info.append(name, meta);
+  row.append(avatar, info);
+  row.addEventListener("click", () => {
+    hideSheet(false);
+    openAccount({ platform: "youtube", id: channel.id, name: channel.name, url: `https://www.youtube.com/channel/${channel.id}` });
+  });
+  return row;
+}
+
+function openSearch(initial = "") {
+  const panel = panelShell("Search");
   const form = document.createElement("form");
   form.className = "search-form";
   const input = document.createElement("input");
   input.type = "search";
-  input.placeholder = "Search videos";
-  input.setAttribute("aria-label", "Search YouTube");
+  input.placeholder = "Search YouTube, accounts, topics";
+  input.setAttribute("aria-label", "Search");
   input.enterKeyHint = "search";
+  input.autocomplete = "off";
+  input.autocapitalize = "off";
   const submit = document.createElement("button");
   submit.className = "text-btn";
   submit.type = "submit";
   submit.textContent = "Search";
   const list = document.createElement("div");
+  const chips = document.createElement("div");
+  chips.className = "suggest";
+  for (const term of ["funny", "football", "gaming", "supercars", "dubai", "satisfying", "iphone", "مقاطع مضحكة"]) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.textContent = term;
+    chip.addEventListener("click", () => {
+      input.value = term;
+      form.requestSubmit();
+    });
+    chips.append(chip);
+  }
   form.append(input, submit);
+  let token = 0;
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const query = input.value.trim();
     if (!query) return;
+    const mine = ++token;
     submit.disabled = true;
-    list.replaceChildren();
-    const status = document.createElement("p");
-    status.className = "quiet";
-    status.textContent = "Searching…";
-    list.append(status);
+    input.blur();
+    const local = localMatches(query);
+    const paint = (videos, channels, note) => {
+      list.replaceChildren();
+      for (const channel of channels) list.append(accountRow(channel));
+      for (const video of videos) {
+        list.append(videoRow(video, () => playList(videos, video, { type: "list", label: `Search · ${query}`, videos })));
+      }
+      if (note) {
+        const status = document.createElement("p");
+        status.className = "quiet";
+        status.textContent = note;
+        list.append(status);
+      }
+    };
+    paint(local, [], local.length ? "Searching YouTube for more…" : "Searching YouTube…");
     try {
       const data = await fetchJson(`/api/youtube/search?q=${encodeURIComponent(query)}`);
-      list.replaceChildren();
-      if (!data.videos?.length) {
-        status.textContent = "No embeddable videos for that search.";
-        list.append(status);
-        return;
-      }
-      for (const video of data.videos) {
-        list.append(videoRow(video, () => playList(data.videos, video, { type: "list", label: `Search · ${query}`, videos: data.videos })));
-      }
+      if (mine !== token) return;
+      const videos = dedupe([...(data.videos || []), ...local.filter((v) => !(data.videos || []).some((d) => d.id === v.id))]);
+      paint(videos, data.channels || [], videos.length ? "" : "Nothing found. Try another word.");
     } catch {
-      list.replaceChildren();
-      status.textContent = "Search didn't respond.";
-      list.append(status);
+      if (mine !== token) return;
+      paint(local, [], local.length ? "YouTube search didn't respond, showing what's in Scrollr." : "Search didn't respond. Try again.");
     } finally {
       submit.disabled = false;
     }
   });
-  panel.append(help, form, list);
+  panel.append(form, chips, list);
   showSheet(panel);
-  setTimeout(() => input.focus(), 50);
+  if (initial) {
+    input.value = initial;
+    form.requestSubmit();
+  } else {
+    setTimeout(() => input.focus(), 50);
+  }
 }
 
 function panelShell(title) {
@@ -1161,7 +1234,7 @@ function wire() {
   });
   document.getElementById("add").addEventListener("click", openAdd);
   document.getElementById("library").addEventListener("click", openLibrary);
-  document.getElementById("search").addEventListener("click", openSearch);
+  document.getElementById("search").addEventListener("click", () => openSearch());
   document.getElementById("scope-back").addEventListener("click", clearScope);
   document.querySelectorAll(".tabs button").forEach((button) => {
     button.addEventListener("click", () => {
@@ -1220,7 +1293,7 @@ async function boot() {
     throw error;
   });
   const config = await configPromise;
-  document.getElementById("search").hidden = !config.youtubeSearch;
+  document.getElementById("search").hidden = config.youtubeSearch === false;
   const instagram = await instagramPromise;
   state.instagram = instagram.posts || [];
   let youtubeReady = false;

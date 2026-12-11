@@ -1,5 +1,5 @@
-const CACHE = "scrollr-shell-v1";
-const SHELL = ["/", "/css/app.css", "/js/app.js", "/js/player.js", "/js/store.js", "/js/links.js", "/manifest.webmanifest", "/favicon.svg"];
+const CACHE = "scrollr-shell-v2";
+const SHELL = ["/", "/css/app.css", "/js/app.js", "/js/player.js", "/js/store.js", "/js/links.js", "/js/rank.js", "/manifest.webmanifest", "/favicon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

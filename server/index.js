@@ -2,7 +2,11 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseYouTubeFeed, decodeXml } from "./rss.js";
+import zlib from "node:zlib";
+import { decodeXml } from "./rss.js";
+import { buildYouTubeCatalog, loadChannel } from "./catalog.js";
+import { scrapeSearch, fallbackSearch, FILTERS } from "./ytsearch.js";
+import { fetchProfile } from "./instagram.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -60,140 +64,103 @@ function cached(key, ttl, fn) {
   return pending;
 }
 
-async function mapPool(items, limit, fn) {
-  const out = new Array(items.length);
-  let cursor = 0;
-  async function worker() {
-    while (cursor < items.length) {
-      const index = cursor;
-      cursor += 1;
-      try {
-        out[index] = { ok: true, value: await fn(items[index]) };
-      } catch (error) {
-        out[index] = { ok: false, error };
-      }
-    }
-  }
-  const workers = Math.min(limit, items.length);
-  await Promise.all(Array.from({ length: workers }, () => worker()));
-  return out;
-}
-
-async function fetchText(url, attempt = 0) {
-  const response = await fetch(url, {
-    headers: {
-      "User-Agent": "Scrollr/1.0",
-      Accept: "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-    },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (response.status === 404) return null;
-  if (response.status === 429 && attempt < 1) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    return fetchText(url, attempt + 1);
-  }
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.text();
-}
-
-function playlistUrl(channelId, prefix) {
-  return `https://www.youtube.com/feeds/videos.xml?playlist_id=${prefix}${channelId.slice(2)}`;
-}
-
-function toYouTubeVideo(entry, channel) {
-  const aspect = entry.aspect === "short" ? "short" : "wide";
-  return {
-    platform: "youtube",
-    id: entry.id,
-    title: entry.title || channel.name,
-    caption: entry.title || channel.name,
-    published: entry.published || "",
-    views: entry.views || 0,
-    aspect,
-    topics: channel.topics || [],
-    account: {
-      platform: "youtube",
-      id: channel.id,
-      name: entry.author || channel.name,
-      url: `https://www.youtube.com/channel/${channel.id}`,
-    },
-    watchUrl:
-      aspect === "short"
-        ? `https://www.youtube.com/shorts/${entry.id}`
-        : `https://www.youtube.com/watch?v=${entry.id}`,
-  };
-}
-
-async function loadChannel(channel) {
-  const [shortsXml, longXml] = await Promise.all([
-    fetchText(playlistUrl(channel.id, "UUSH")).catch(() => null),
-    fetchText(playlistUrl(channel.id, "UULF")).catch(() => null),
-  ]);
-  let entries = [];
-  if (shortsXml) entries.push(...parseYouTubeFeed(shortsXml, "short"));
-  if (longXml) entries.push(...parseYouTubeFeed(longXml, "wide"));
-  if (!entries.length) {
-    const fallback = await fetchText(
-      `https://www.youtube.com/feeds/videos.xml?channel_id=${channel.id}`,
-    ).catch(() => null);
-    if (fallback) entries = parseYouTubeFeed(fallback, "wide");
-    else if (!shortsXml && !longXml) throw new Error(`No feed for ${channel.id}`);
-  }
-  const seen = new Set();
-  const videos = [];
-  for (const entry of entries) {
-    if (seen.has(entry.id)) continue;
-    seen.add(entry.id);
-    videos.push(toYouTubeVideo(entry, channel));
-  }
-  const shorts = videos.filter((video) => video.aspect === "short").slice(0, 5);
-  const wide = videos.filter((video) => video.aspect === "wide").slice(0, 4);
-  return [...shorts, ...wide];
-}
-
 function channels() {
   return readCatalog("channels.json").channels.filter((channel) => CHANNEL_RE.test(channel.id));
 }
 
 async function channelVideos(channel) {
-  return cached(`yt:channel:${channel.id}`, TTL_MS, () => loadChannel(channel));
+  return cached(`yt:channel:${channel.id}`, TTL_MS, () => loadChannel(channel, { shorts: 12, wide: 6 }));
 }
 
-let catalogFlight = null;
+// ---- Catalog: instant snapshot on boot, refreshed in the background ----
+let catalog = { videos: [], channels: 0, failed: 0, trending: 0, fetchedAt: "" };
+let catalogGzip = null;
+let refreshing = false;
+
+function setCatalog(next) {
+  catalog = next;
+  catalogGzip = zlib.gzipSync(JSON.stringify(next), { level: 6 });
+}
+
+function loadSnapshot() {
+  try {
+    const snap = JSON.parse(fs.readFileSync(path.join(__dirname, "snapshot.json"), "utf8"));
+    if (snap.videos?.length) setCatalog(snap);
+  } catch {
+    /* first deploy without snapshot: the refresh below fills it */
+  }
+}
+
+async function refreshCatalog() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const next = await buildYouTubeCatalog(channels(), { previous: catalog });
+    if (next.videos.length > 50) setCatalog(next);
+    console.log(`catalog refreshed: ${next.videos.length} videos, ${next.failed} failed channels, ${next.trending} trending`);
+  } catch (error) {
+    console.error("catalog refresh failed", error.message);
+  } finally {
+    refreshing = false;
+  }
+}
 
 async function youtubeCatalog() {
-  const hit = cache.get("yt:catalog");
-  if (hit && hit.expires > Date.now() && hit.value.videos?.length) return hit.value;
-  if (catalogFlight) return catalogFlight;
-  catalogFlight = (async () => {
-    const list = channels();
-    const results = await mapPool(list, 6, (channel) => channelVideos(channel));
-    const videos = [];
-    const seen = new Set();
-    let failed = 0;
-    for (const result of results) {
-      if (!result?.ok) {
-        failed += 1;
-        continue;
-      }
-      for (const video of result.value) {
-        if (seen.has(video.id)) continue;
-        seen.add(video.id);
-        videos.push(video);
+  if (!catalog.videos.length) await refreshCatalog();
+  return catalog;
+}
+
+// ---- Instagram: static verified list, refreshed from public profile embeds ----
+const igLive = new Map();
+let igRefreshing = false;
+
+async function refreshInstagram() {
+  if (igRefreshing) return;
+  igRefreshing = true;
+  try {
+    const accounts = new Map();
+    for (const post of readCatalog("instagram.json").posts || []) {
+      const id = String(post.account?.id || "").toLowerCase();
+      if (id && !accounts.has(id)) accounts.set(id, { topics: new Set() });
+      for (const t of post.topics || []) accounts.get(id)?.topics.add(t);
+    }
+    const names = [...accounts.keys()];
+    let cursor = 0;
+    let ok = 0;
+    async function worker() {
+      while (cursor < names.length) {
+        const user = names[cursor++];
+        try {
+          const profile = await fetchProfile(user);
+          if (profile.posts.length) {
+            ok += 1;
+            igLive.set(
+              user,
+              profile.posts.slice(0, 12).map((p) => ({
+                ...p,
+                topics: [...accounts.get(user).topics],
+                account: { id: user, name: profile.name, url: `https://www.instagram.com/${user}/` },
+              })),
+            );
+          }
+        } catch {
+          /* keep the static list for this account */
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
       }
     }
-    const payload = {
-      videos,
-      channels: list.length,
-      failed,
-      fetchedAt: new Date().toISOString(),
-    };
-    if (videos.length) cache.set("yt:catalog", { value: payload, expires: Date.now() + TTL_MS });
-    return payload;
-  })().finally(() => {
-    catalogFlight = null;
-  });
-  return catalogFlight;
+    await Promise.all([worker(), worker()]);
+    console.log(`instagram refreshed: ${ok}/${names.length} accounts`);
+  } finally {
+    igRefreshing = false;
+  }
+}
+
+function instagramPosts() {
+  const posts = new Map();
+  for (const post of readCatalog("instagram.json").posts || []) posts.set(post.id, post);
+  for (const list of igLive.values()) for (const post of list) posts.set(post.id, post);
+  return [...posts.values()];
 }
 
 function normalizeInstagram(post) {
@@ -207,7 +174,7 @@ function normalizeInstagram(post) {
     title: post.caption || account.name || "Instagram",
     caption: post.caption || "",
     published: post.published || "",
-    views: 0,
+    views: Number(post.views) || 0,
     aspect: "short",
     topics: post.topics || [],
     account: {
@@ -244,13 +211,7 @@ async function youtubeOEmbed(id) {
   };
 }
 
-async function youtubeSearch(query) {
-  const key = process.env.YOUTUBE_API_KEY;
-  if (!key) {
-    const error = new Error("search_unavailable");
-    error.status = 404;
-    throw error;
-  }
+async function apiSearch(query, key) {
   const endpoint = new URL("https://www.googleapis.com/youtube/v3/search");
   endpoint.searchParams.set("part", "snippet");
   endpoint.searchParams.set("type", "video");
@@ -302,10 +263,54 @@ async function youtubeSearch(query) {
   return { videos };
 }
 
+function interleave(a, b) {
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    for (const v of [a[i], b[i]]) {
+      if (v && !seen.has(v.id)) {
+        seen.add(v.id);
+        out.push(v);
+      }
+    }
+  }
+  return out;
+}
+
+async function searchYouTube(query) {
+  const key = process.env.YOUTUBE_API_KEY;
+  if (key) {
+    try {
+      const api = await apiSearch(query, key);
+      if (api.videos.length) return { ...api, channels: [], source: "api" };
+    } catch {
+      /* fall through to the key-free path */
+    }
+  }
+  try {
+    const [main, shorts, chans] = await Promise.all([
+      scrapeSearch(query, FILTERS.videos),
+      scrapeSearch(query, FILTERS.shortsLength).catch(() => ({ videos: [], channels: [] })),
+      scrapeSearch(query, FILTERS.channels).catch(() => ({ videos: [], channels: [] })),
+    ]);
+    const known = new Map(catalog.videos.map((v) => [v.id, v]));
+    const videos = interleave(shorts.videos, main.videos).map((v) => {
+      const hit = known.get(v.id);
+      return hit ? { ...v, views: v.views || hit.views, topics: hit.topics } : v;
+    });
+    const channelsFound = (chans.channels.length ? chans.channels : main.channels).slice(0, 3);
+    if (videos.length) return { videos, channels: channelsFound, source: "youtube" };
+  } catch {
+    /* fall through */
+  }
+  const fb = await fallbackSearch(query);
+  return { ...fb, source: "mirror" };
+}
+
 function rateLimited(ip) {
   const now = Date.now();
   const recent = (searchHits.get(ip) || []).filter((stamp) => now - stamp < 60_000);
-  if (recent.length >= 20) {
+  if (recent.length >= 40) {
     searchHits.set(ip, recent);
     return true;
   }
@@ -376,19 +381,32 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (pathname === "/api/config") {
-      sendJson(res, 200, { youtubeSearch: Boolean(process.env.YOUTUBE_API_KEY) });
+      sendJson(res, 200, { youtubeSearch: true, keyed: Boolean(process.env.YOUTUBE_API_KEY) });
       return;
     }
     if (pathname === "/api/instagram") {
-      const posts = (readCatalog("instagram.json").posts || [])
+      const posts = instagramPosts()
         .filter((post) => typeof post.id === "string" && /^[\w-]{5,30}$/.test(post.id))
         .map(normalizeInstagram);
       sendJson(res, 200, { posts }, "public, max-age=300");
       return;
     }
     if (pathname === "/api/youtube") {
-      const catalog = await youtubeCatalog();
-      sendJson(res, catalog.videos.length ? 200 : 502, catalog, "public, max-age=60");
+      const data = await youtubeCatalog();
+      if (!data.videos.length) {
+        sendJson(res, 502, { error: "catalog_empty" });
+        return;
+      }
+      const acceptsGzip = /\bgzip\b/.test(req.headers["accept-encoding"] || "") && catalogGzip;
+      const headers = { ...SECURITY, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=60" };
+      if (acceptsGzip) {
+        res.writeHead(200, { ...headers, "Content-Encoding": "gzip", Vary: "Accept-Encoding", "Content-Length": catalogGzip.length });
+        res.end(req.method === "HEAD" ? undefined : catalogGzip);
+      } else {
+        const body = JSON.stringify(data);
+        res.writeHead(200, { ...headers, "Content-Length": Buffer.byteLength(body) });
+        res.end(req.method === "HEAD" ? undefined : body);
+      }
       return;
     }
 
@@ -413,11 +431,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === "/api/youtube/search") {
-      if (!process.env.YOUTUBE_API_KEY) {
-        sendJson(res, 404, { error: "search_unavailable" });
-        return;
-      }
-      const ip = req.socket.remoteAddress || "local";
+      const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "local";
       if (rateLimited(ip)) {
         sendJson(res, 429, { error: "rate_limited" });
         return;
@@ -428,9 +442,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       try {
-        sendJson(res, 200, await youtubeSearch(query), "private, max-age=60");
-      } catch (error) {
-        sendJson(res, error.status || 502, { error: "search_failed" });
+        const data = await cached(`yt:search:${query.toLowerCase()}`, 10 * 60 * 1000, () => searchYouTube(query));
+        sendJson(res, 200, data, "private, max-age=60");
+      } catch {
+        sendJson(res, 502, { error: "search_failed" });
       }
       return;
     }
@@ -446,8 +461,13 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+loadSnapshot();
 server.listen(PORT, HOST, () => {
-  console.log(`Scrollr listening on http://${HOST}:${PORT}`);
+  console.log(`Scrollr listening on http://${HOST}:${PORT} (${catalog.videos.length} videos in snapshot)`);
+  setTimeout(refreshCatalog, 8000).unref();
+  setInterval(refreshCatalog, 30 * 60 * 1000).unref();
+  setTimeout(refreshInstagram, 20000).unref();
+  setInterval(refreshInstagram, 6 * 60 * 60 * 1000).unref();
 });
 
 function shutdown() {

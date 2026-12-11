@@ -5,12 +5,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const topics = new Set(["funny", "sports", "cars", "food", "gaming", "dubai", "tech"]);
+const topics = new Set(["funny", "sports", "cars", "food", "gaming", "dubai", "tech", "science", "music", "arabic", "viral"]);
 
 test("YouTube channels are real ids with known topics", () => {
   const { channels } = JSON.parse(fs.readFileSync(path.join(root, "public/content/channels.json"), "utf8"));
   const ids = new Set();
-  assert.ok(channels.length >= 20);
+  assert.ok(channels.length >= 80);
   for (const channel of channels) {
     assert.match(channel.id, /^UC[\w-]{22}$/);
     assert.equal(ids.has(channel.id), false);
@@ -27,7 +27,7 @@ test("YouTube channels are real ids with known topics", () => {
 test("Instagram starter posts point at public reel URLs", () => {
   const { posts } = JSON.parse(fs.readFileSync(path.join(root, "public/content/instagram.json"), "utf8"));
   const ids = new Set();
-  assert.ok(posts.length >= 15);
+  assert.ok(posts.length >= 500);
   for (const post of posts) {
     assert.match(post.id, /^[\w-]{5,30}$/);
     assert.equal(ids.has(post.id), false);

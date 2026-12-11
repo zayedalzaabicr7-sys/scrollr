@@ -115,3 +115,40 @@ export function installDismissed() {
 export function dismissInstall() {
   write(INSTALL, true);
 }
+
+const TASTE = "scrollr.taste";
+const SEEN = "scrollr.seen";
+
+export function getTaste() {
+  const t = read(TASTE, null);
+  return t && typeof t === "object" ? { topics: t.topics || {}, accounts: t.accounts || {}, n: t.n || 0 } : { topics: {}, accounts: {}, n: 0 };
+}
+
+/** weight: ~0.5 for a watch, 3 for a like, 4 for a save. Older taste fades a little each time. */
+export function bumpTaste(video, weight) {
+  const t = getTaste();
+  const decay = 0.995;
+  for (const k of Object.keys(t.topics)) t.topics[k] *= decay;
+  for (const k of Object.keys(t.accounts)) t.accounts[k] *= decay;
+  for (const topic of video.topics || []) t.topics[topic] = (t.topics[topic] || 0) + weight;
+  if (video.account?.id) {
+    const key = `${video.account.platform}:${video.account.id}`;
+    t.accounts[key] = (t.accounts[key] || 0) + weight;
+  }
+  t.n += weight;
+  const accounts = Object.entries(t.accounts).sort((a, b) => b[1] - a[1]).slice(0, 200);
+  t.accounts = Object.fromEntries(accounts);
+  write(TASTE, t);
+}
+
+export function seenSet() {
+  return new Set(read(SEEN, []));
+}
+
+export function markSeen(video) {
+  const list = read(SEEN, []);
+  const key = videoKey(video);
+  if (list.includes(key)) return;
+  list.push(key);
+  write(SEEN, list.slice(-1500));
+}
